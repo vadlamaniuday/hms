@@ -147,6 +147,20 @@ class CommentTests(unittest.TestCase):
         self.assertTrue(room_hard_ok({"room": "101", "type_rank": 1}, booking, plan))
         self.assertFalse(room_hard_ok({"room": "201", "type_rank": 1}, booking, plan))
 
+    def test_max_floor_comment(self):
+        plan = analyze_comment("I am scared of heights, nothing above the second floor please.")
+        self.assertEqual(plan.max_floor, 2)
+        booking = {"room_type": "single"}
+        self.assertTrue(room_hard_ok({"room": "201", "type_rank": 1}, booking, plan))
+        self.assertFalse(room_hard_ok({"room": "301", "type_rank": 1}, booking, plan))
+
+    def test_min_floor_comment(self):
+        plan = analyze_comment("Street noise keeps me awake, put us on floor 3 or higher.")
+        self.assertEqual(plan.min_floor, 3)
+        booking = {"room_type": "single"}
+        self.assertFalse(room_hard_ok({"room": "201", "type_rank": 1}, booking, plan))
+        self.assertTrue(room_hard_ok({"room": "303", "type_rank": 1}, booking, plan))
+
     def test_room_ranks(self):
         self.assertEqual(room_type_rank("single"), 1)
         self.assertEqual(room_type_rank("double"), 2)

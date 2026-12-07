@@ -39,6 +39,11 @@ CATEGORY_PATTERNS = {
     r"no rooms|fully booked|too many arrivals",
     "refund": r"refund|compensation|money back",
     "repair": r"repair|technician|engineer|maintenance visit|fix(?:ed)?",
+    "prepare": r"rooms? .{0,60}(?:must|need|should|have) to be "
+    r"(?:empty|clean|ready|available|prepared|inspected)|"
+    r"must be empty|stay (?:that way|empty|clean)|"
+    r"inspector|inspection|ready for (?:the )?(?:inspector|inspection)|"
+    r"early check-?in|guest arrival|VIP arrival",
     "cleaning": r"deep clean|sanitis|sanitiz|biohazard|hazmat|contaminat|"
     r"vomit|spill|infection|norovirus|decontaminat|disinfect",
 }
@@ -143,6 +148,25 @@ def _extract_block_until(text: str, now: datetime) -> datetime | None:
     return None
 
 
+def _extract_stay_minutes(text: str) -> int | None:
+    """'stay that way for one hour' -> 60."""
+    m = re.search(
+        r"stay (?:that way|empty|clean|available|clear) for\s+"
+        r"(one|two|three|four|\d+)\s*(hours?|hrs?|minutes?|mins?)",
+        text,
+        re.I,
+    )
+    if not m:
+        return None
+    words = {"one": 1, "two": 2, "three": 3, "four": 4}
+    raw = m.group(1).lower()
+    amount = words.get(raw, int(raw) if raw.isdigit() else None)
+    if amount is None:
+        return None
+    unit = m.group(2).lower()
+    return amount * 60 if unit.startswith("h") else amount
+
+
 def _expand_affected(
     text: str,
     rooms: list[dict],
@@ -244,6 +268,9 @@ def parse_notice(text: str, now: datetime, rooms: list[dict]) -> dict:
 
     deadline, deadline_text = _extract_deadline(body, now)
     block_until = _extract_block_until(body, now)
+    stay_minutes = _extract_stay_minutes(body)
+    if stay_minutes and deadline:
+        block_until = add_minutes(deadline, stay_minutes)
     explicit_move = bool(MOVE_RE.search(body))
     explicit_block = bool(BLOCK_RE.search(body))
     explicit_repair = bool(REPAIR_RE.search(body))
@@ -277,6 +304,14 @@ def parse_notice(text: str, now: datetime, rooms: list[dict]) -> dict:
         reasoning.append("unrecognised notice: manual review recommended")
     if affected and not categories and not restore and not no_action:
         reasoning.append("room mentioned but no known failure category")
+
+    fault_words = bool(
+        re.search(
+            r"broken|leak|gas\b|fire|smoke|damaged|faulty|not working|repair|"
+            r"flood|electrical|unsafe|danger|contaminat|pest|infest",
+            low,
+        )
+    )
     if no_action:
         reasoning.append("notice says test/no action required")
     elif restore:
@@ -290,13 +325,23 @@ def parse_notice(text: str, now: datetime, rooms: list[dict]) -> dict:
             reasoning.append("move guests out of affected rooms")
         if affected and (
             explicit_repair
-            or set(categories) & {"water", "hvac", "power", "pest", "safety", "repair"}
+            or set(categories) & {"water", "hvac", "power", "pest", "repair"}
+            or ("safety" in categories and fault_words)
         ):
             repair_rooms = list(affected)
             reasoning.append("send repair person")
+        if "prepare" in categories and not fault_words and not explicit_repair:
+            repair_rooms = []
         if affected and (explicit_clean or "cleaning" in categories):
             clean_rooms = list(affected)
             reasoning.append("schedule cleaning")
+        if affected and "prepare" in categories:
+            clean_rooms = list(dict.fromkeys(clean_rooms + list(affected)))
+            move_rooms = list(dict.fromkeys(move_rooms + list(affected)))
+            block_rooms = list(dict.fromkeys(block_rooms + list(affected)))
+            reasoning.append(
+                "prepare rooms: move guests, clean, and hold until after the check"
+            )
         if set(categories) & blocking_cats and not affected and not hotel_wide:
             manual_needed = True
             reasoning.append("problem category but no room identified")

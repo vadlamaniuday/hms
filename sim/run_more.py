@@ -186,6 +186,33 @@ def check_cleaning_notice(sim, engine, tmp):
     check(engine.state["stats"]["cleanings_started"] >= 1, "cleaner dispatched for deep clean")
 
 
+def inspector_notice(sim):
+    sim.add_booking("I1", "InspectorGuest1", "double", START, START + timedelta(hours=12))
+    sim.add_booking("I2", "InspectorGuest2", "double", START, START + timedelta(hours=12))
+    sim.force_room("I1", "205")
+    sim.force_room("I2", "305")
+    sim.add_notice(
+        "A safety inspector is coming. Rooms 205 and 305 must be empty and clean "
+        "at 17:09 and stay that way for one hour. Guests in those rooms need to "
+        "be moved to other rooms.",
+        START + timedelta(hours=6),
+    )
+
+
+def check_inspector_notice(sim, engine, tmp):
+    for bid, old in (("I1", "205"), ("I2", "305")):
+        b = engine.state["bookings"][bid]
+        history = b.get("room_history") or []
+        check(history and history[-1] != old, f"{bid} moved out of {old}")
+    for room in ("205", "305"):
+        check(bool(engine.state["blocks"].get(room)), f"room {room} blocked for the inspection")
+        check(engine.state["rooms"][room].get("clean"), f"room {room} cleaned")
+    notice = list(engine.state["notices"].values())[0]
+    check("prepare" in (notice.get("categories") or []), "notice understood as room preparation")
+    check(not (notice.get("repair_rooms") or []), "no repair person sent for an inspection notice")
+    check(notice.get("actions_complete"), "inspector notice handled")
+
+
 def main() -> int:
     run_case("waitlist rescued by cancellation", waitlist_success, check_waitlist_success)
     run_case("waitlist gives up after 30 minutes", waitlist_failure, check_waitlist_failure)
@@ -193,6 +220,7 @@ def main() -> int:
     run_case("lift notice moves step-free guests", elevator_notice, check_elevator_notice)
     run_case("repair-only notice", repair_notice, check_repair_notice)
     run_case("deep-clean notice", cleaning_notice, check_cleaning_notice)
+    run_case("inspector notice", inspector_notice, check_inspector_notice)
     print("\nALL EXTRA CHECKS PASSED")
     return 0
 

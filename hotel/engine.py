@@ -112,27 +112,35 @@ class HotelEngine:
 
     # ------------------------------------------------------------------ boot
     def boot(self) -> None:
-        status = self.api.status()
-        self.clock.update(status.get("hotel_time") or self.api.last_hotel_time)
-
-        if self._new_run_detected():
-            self.log.alert(
-                "new hotel day detected (hotel clock moved backwards); "
-                "archiving old state and starting fresh"
-            )
-            self.store.reset()
-            self.state = default_state()
-            self.state["run_started"] = iso(self.clock.now)
-            self.state["run_started_real"] = time.time()
-            self.store.save(self.state)
+        while True:
+            status = self._wait_for_day()
+            self.clock.update(status.get("hotel_time") or self.api.last_hotel_time)
+            if self._new_run_detected():
+                self.log.alert(
+                    "new hotel day detected (hotel clock moved backwards); "
+                    "archiving old state and starting fresh"
+                )
+                self.store.reset()
+                self.state = default_state()
+                self.state["run_started"] = iso(self.clock.now)
+                self.state["run_started_real"] = time.time()
+                self.store.save(self.state)
+            try:
+                self.refresh_rooms(force=True)
+                self.refresh_bookings(force=True)
+                break
+            except ApiError as exc:
+                if exc.status in (404, 409, 410):
+                    # The day ended between /status and the snapshot.
+                    self.log.info("day ended while booting; waiting for the next one")
+                    time.sleep(3)
+                    continue
+                raise
 
         if not self.state.get("run_started"):
             self.state["run_started"] = iso(self.clock.now)
             self.state["run_started_real"] = time.time()
 
-        # Force a full snapshot on boot.
-        self.refresh_rooms(force=True)
-        self.refresh_bookings(force=True)
         self.reconcile_room_assignments()
         self.sync_cleaning_jobs()
         self._save()
@@ -162,6 +170,47 @@ class HotelEngine:
             ]
             for notice in open_notices:
                 self._alert_notice(notice, repeat=False)
+
+    def _wait_for_day(self) -> dict:
+        """Wait politely until a hotel day is running (not yet finished)."""
+        waited = 0
+        while not self._stop:
+            try:
+                status = self.api.status()
+            except ApiError as exc:
+                message = str(exc).lower()
+                if exc.status in (404, 409, 410) and any(
+                    phrase in message
+                    for phrase in (
+                        "no hotel day",
+                        "not running",
+                        "not started",
+                        "no day",
+                        "day is over",
+                        "day has ended",
+                    )
+                ):
+                    if waited % 30 == 0:
+                        self.log.info(
+                            "waiting for a hotel day to start on the candidate page",
+                            detail=str(exc)[:140],
+                            waited_seconds=waited,
+                        )
+                    time.sleep(3)
+                    waited += 3
+                    continue
+                raise
+            if self._finished(status):
+                if waited % 30 == 0:
+                    self.log.info(
+                        "hotel day is over; waiting for the next day",
+                        waited_seconds=waited,
+                    )
+                time.sleep(3)
+                waited += 3
+                continue
+            return status
+        raise SystemExit(0)
 
     def _new_run_detected(self) -> bool:
         last = as_dt(self.state.get("last_hotel_time"))
@@ -222,7 +271,14 @@ class HotelEngine:
 
         # 1) poll day status (cheap, but not every tick)
         if now is None or mono - self._last_status_at >= self.cfg.status_seconds:
-            status = self.api.status()
+            try:
+                status = self.api.status()
+            except ApiError as exc:
+                if exc.status == 410:
+                    self.log.info("hotel day finished")
+                    self._stop = True
+                    return
+                raise
             self._last_status_at = mono
             self.clock.update(status.get("hotel_time") or self.api.last_hotel_time)
             if self._finished(status):
@@ -517,6 +573,15 @@ class HotelEngine:
                 booking["cancelled"] = True
                 booking["room"] = None
                 self._release_room(old_room, bid, dirty=was_staying)
+            elif bid:
+                # Events can arrive out of order at day start: remember the
+                # cancellation so a later booking.created cannot resurrect it.
+                self.state["bookings"][bid] = {
+                    "booking_id": bid,
+                    "cancelled": True,
+                    "status": "cancelled",
+                    "room": None,
+                }
             self.state["waitlist"].pop(bid, None)
             self.log.event("booking cancelled", booking_id=bid)
         elif etype == "guest.arrived":
@@ -1292,7 +1357,9 @@ class HotelEngine:
                 continue
             if room.get("cleaner_inside") or key in active:
                 continue
-            if is_blocked(self.state, key):
+            if is_blocked(self.state, key) and not room.get("notice_clean"):
+                # Notice deep-cleans are the exception: those rooms must be
+                # cleaned even while they are held for an inspection.
                 continue
             dirty.append((key, room))
         if not dirty:

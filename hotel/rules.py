@@ -82,6 +82,8 @@ class CommentPlan:
 
     require_floor1: bool = False
     hard_floor: int | None = None
+    min_floor: int | None = None
+    max_floor: int | None = None
     prefer_high: bool = False
     prefer_low: bool = False
     quiet: bool = False
@@ -97,6 +99,10 @@ class CommentPlan:
         self.require_floor1 = self.require_floor1 or other.require_floor1
         if other.hard_floor is not None:
             self.hard_floor = other.hard_floor
+        if other.min_floor is not None:
+            self.min_floor = max(self.min_floor or 1, other.min_floor)
+        if other.max_floor is not None:
+            self.max_floor = min(self.max_floor or 4, other.max_floor)
         self.prefer_high = self.prefer_high or other.prefer_high
         self.prefer_low = self.prefer_low or other.prefer_low
         self.quiet = self.quiet or other.quiet
@@ -124,15 +130,60 @@ ACCESSIBLE_RE = re.compile(
 GROUND_RE = re.compile(r"ground[\s-]?floor|first floor|floor 1\b|street level", re.I)
 HIGH_RE = re.compile(r"high[\s-]?floor|upper[\s-]?floor|top[\s-]?floor|higher floor", re.I)
 LOW_RE = re.compile(r"low[\s-]?floor|lower floor", re.I)
-QUIET_RE = re.compile(r"quiet|peaceful|light sleeper|no noise|silence", re.I)
+QUIET_RE = re.compile(
+    r"quiet|peaceful|light sleeper|no noise|silence|"
+    r"keeps? me awake|can'?t sleep|cannot sleep|hard to sleep|"
+    r"street noise|traffic noise|noisy (?:street|road)",
+    re.I,
+)
 NEAR_LIFT_RE = re.compile(r"near (?:the )?(?:lift|elevator)|close to (?:the )?(?:lift|elevator)", re.I)
 FAR_LIFT_RE = re.compile(r"far from (?:the )?(?:lift|elevator)|away from (?:the )?(?:lift|elevator)", re.I)
 VIEW_RE = re.compile(r"sea view|ocean view|garden view|balcony|terrace|view", re.I)
+HEIGHTS_RE = re.compile(r"scared of heights|afraid of heights|fear of heights|vertigo|acrophob", re.I)
 EXTRA_BED_RE = re.compile(r"extra bed|rollaway|cot\b|crib|baby bed|travel cot", re.I)
 FAMILY_ROOM_RE = re.compile(r"family room|family suite|room for (?:four|4|five|5)", re.I)
-DOUBLE_RE = re.compile(r"double room|twin room|two beds|2 beds|queen|king", re.I)
+DOUBLE_RE = re.compile(
+    r"double room|twin room|two beds|2 beds|two separate beds|queen|king", re.I
+)
 CONNECTING_RE = re.compile(r"connecting|adjoining|next to each other|same floor", re.I)
 CHILD_RE = re.compile(r"child|children|kid|kids|baby|infant|toddler", re.I)
+
+FLOOR_WORDS = {
+    "first": 1,
+    "second": 2,
+    "third": 3,
+    "fourth": 4,
+    "ground": 1,
+    "top": 4,
+}
+
+MAX_FLOOR_RE = re.compile(
+    r"(?:no(?:thing)?|not|never)\s+(?:above|higher than|over)\s+(?:the\s+)?"
+    r"(?:(\d)(?:st|nd|rd|th)|(first|second|third|fourth))\s+floor|"
+    r"no higher than\s+(?:floor\s+)?(\d)|"
+    r"(?:at most|maximum|max\.?)\s+(?:floor\s+)?(\d)",
+    re.I,
+)
+MIN_FLOOR_RE = re.compile(
+    r"(?:floor\s+)?(\d)(?:st|nd|rd|th)?\s*floor?\s+or\s+(?:higher|above|up)|"
+    r"(\d)(?:st|nd|rd|th)\s+floor\s+or\s+(?:higher|above|up)|"
+    r"at least\s+(?:floor\s+)?(\d)|"
+    r"(?:floor\s+)?(\d)\s+or\s+(?:higher|above)",
+    re.I,
+)
+
+
+def _floor_from_match(match: re.Match) -> int | None:
+    for group in match.groups():
+        if not group:
+            continue
+        if group.isdigit():
+            value = int(group)
+            if 1 <= value <= 4:
+                return value
+        elif group.lower() in FLOOR_WORDS:
+            return FLOOR_WORDS[group.lower()]
+    return None
 
 
 def analyze_comment(comment: str | None, booking: dict | None = None) -> CommentPlan:
@@ -163,6 +214,24 @@ def analyze_comment(comment: str | None, booking: dict | None = None) -> Comment
     if LOW_RE.search(text):
         plan.prefer_low = True
         plan.notes.append("low floor")
+
+    max_match = MAX_FLOOR_RE.search(text)
+    if max_match:
+        floor = _floor_from_match(max_match)
+        if floor:
+            plan.max_floor = floor
+            plan.notes.append(f"max floor {floor}")
+    min_match = MIN_FLOOR_RE.search(text)
+    if min_match:
+        floor = _floor_from_match(min_match)
+        if floor:
+            plan.min_floor = floor
+            plan.notes.append(f"min floor {floor}")
+    if HEIGHTS_RE.search(text):
+        plan.prefer_low = True
+        if plan.max_floor is None:
+            plan.max_floor = 3
+        plan.notes.append("fear of heights")
     if QUIET_RE.search(text):
         plan.quiet = True
         plan.notes.append("quiet")
@@ -256,6 +325,10 @@ def room_hard_ok(room: dict, booking: dict, plan: CommentPlan, relax: bool = Fal
     if plan.hard_floor is not None and not relax:
         if floor != plan.hard_floor:
             return False
+    ok_min = plan.min_floor is None or floor >= plan.min_floor
+    ok_max = plan.max_floor is None or floor <= plan.max_floor
+    if not relax and not (ok_min and ok_max):
+        return False
     return True
 
 
@@ -283,6 +356,10 @@ def room_score(room: dict, booking: dict, plan: CommentPlan) -> int:
         score += floor * 14
     if plan.prefer_low:
         score += (5 - floor) * 14
+    if plan.min_floor is not None:
+        score += 20 if floor >= plan.min_floor else -20 * (plan.min_floor - floor)
+    if plan.max_floor is not None:
+        score += 20 if floor <= plan.max_floor else -20 * (floor - plan.max_floor)
     if plan.hard_floor == floor:
         score += 25
     if plan.quiet:
@@ -317,7 +394,7 @@ SAFETY_RE = re.compile(
     r"chest pain|can't breathe|cannot breathe|breathing|allergic reaction|"
     r"emergency|\bdanger(?:ous)?\b|unsafe|\bhazard|broken glass|"
     r"railing|balcony.*(?:loose|broken|unsafe)|lock.*(?:broken|jammed)|"
-    r"broken lock|locked out|no way to lock|intruder|"
+    r"broken lock|lost key|no way to lock|intruder|"
     r"stranger.*(?:room|door)|someone.*(?:in|entered).*room|"
     r"someone.*(?:open|opening|tried|trying).*(?:door|room)|"
     r"tried to (?:open|enter).*(?:door|room)|"
@@ -341,7 +418,10 @@ REFUND_NEGATION_RE = re.compile(
 )
 NOISE_RE = re.compile(
     r"noise|noisy|\bloud\b|party|\bmusic\b|shouting|construction|drilling|"
-    r"barking|traffic|thin walls|neighbours?",
+    r"barking|traffic|thin walls|neighbours?|"
+    r"\bbass\b|thump|stomp|footsteps|screaming|yelling|karaoke|"
+    r"hoover|vacuum|renovation|hammering|sawing|alarm going off|"
+    r"woken|woke|keeps? me awake",
     re.I,
 )
 LATE_RE = re.compile(
@@ -360,7 +440,7 @@ EARLY_RE = re.compile(
 LOST_RE = re.compile(
     r"\blost\b|\bleft (?:my|behind|it)\b|\bforgot\b|can't find|"
     r"wallet|passport|\bphone\b|charger|luggage|suitcase|\bbag\b|jewell?ery|"
-    r"headphones|laptop|\bkeys?\b",
+    r"headphones|laptop|\bkeys?\b(?!\s*card)",
     re.I,
 )
 INFO_RE = re.compile(
@@ -383,7 +463,8 @@ PROBLEM_STRONG_RE = re.compile(
     r"no power|power cut|power outage|"
     r"too cold|too hot|freezing|boiling|room is cold|room is hot|"
     r"stuck|jammed|flicker|\bdead\b|uncomfortable|lumpy|hard bed|"
-    r"no towels|no toilet paper|no pillows|none left",
+    r"no towels|no toilet paper|no pillows|none left|locked out|key card|"
+    r"key doesn't work|key does not work",
     re.I,
 )
 # Amenities only become a room_problem when the guest also signals a fault
@@ -406,7 +487,7 @@ NEGATIVE_CONTEXT_RE = re.compile(
 REPAIR_RE = re.compile(
     r"broken|not working|doesn't work|does not work|out of order|faulty|damaged|"
     r"leak|leaking|drip|no hot water|no water|water pressure|"
-    r"air con|aircon|a/c|hvac|heating|heater|radiator|"
+    r"air con|aircon|a/c|\bac\b|hvac|heating|heater|radiator|"
     r"\btv\b|television|remote|\blight\b|bulb|lamp|shower|toilet|sink|"
     r"drain|blocked|clogged|flush|wi.?fi|internet|door|lock|window|"
     r"fridge|minibar|\bsafe\b|socket|plug|kettle|coffee machine|hairdryer|"

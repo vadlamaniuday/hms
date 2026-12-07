@@ -13,3 +13,5 @@ hotel-events.jsonl
 alerts.log
 NOTICE.md
 control.json
+agent.pid
+agent.out

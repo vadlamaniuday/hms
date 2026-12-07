@@ -28,8 +28,14 @@ clean day. It is safe to run before every practice/final attempt.
 For the final run:
 
 ```bash
-./run_final.sh                # same as: python3 main.py --reset
+./start.sh final             # runs detached; safe for a 60-minute day
+tail -f hotel.log            # watch it
+python3 manual.py stop       # stop early if needed
 ```
+
+`start.sh` uses `setsid`, so the agent survives the shell that started it and
+cannot be killed by a tool/terminal timeout. `run_final.sh` / `run_practice.sh`
+run it in the foreground if you prefer.
 
 Run it in a terminal that stays visible: notices print a large magenta banner,
 safety messages print a red alert, and every action is logged.

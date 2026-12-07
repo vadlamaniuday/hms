@@ -40,6 +40,14 @@ def check(cfg: Config) -> int:
             _print_json(events[:3], 2000)
         print(f"next event cursor: {nxt}")
     except ApiError as exc:
+        if exc.status in (404, 409, 410):
+            print(
+                "Key accepted, but no hotel day is running right now.\n"
+                "Start a practice or final day on your candidate page, then run\n"
+                "  python3 main.py --reset\n"
+                "The agent can also be started first: it will wait for the day."
+            )
+            return 0
         print(f"API error: {exc}", file=sys.stderr)
         return 1
     return 0
