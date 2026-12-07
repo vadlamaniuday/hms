@@ -257,6 +257,25 @@ class NoticeTests(unittest.TestCase):
             sorted(notice["rooms"]), ["105", "205", "305", "405"]
         )
 
+    def test_fire_door_above_floor(self):
+        notice = self.parse(
+            "The fire door on floor 3 is stuck. Until it is fixed tomorrow, "
+            "nobody can stay above that floor. Guests who are up there need "
+            "another room by 16:45, and nobody new can be sent there."
+        )
+        self.assertEqual(
+            sorted(notice["rooms"]), ["401", "402", "403", "404", "405"]
+        )
+        self.assertEqual(
+            sorted(notice["block_rooms"]), ["401", "402", "403", "404", "405"]
+        )
+        self.assertEqual(
+            sorted(notice["move_rooms"]), ["401", "402", "403", "404", "405"]
+        )
+        self.assertEqual(notice["repair_rooms"], [])
+        self.assertEqual(notice["restore_rooms"], [])
+        self.assertEqual(notice["deadline"], "2026-01-01T16:45:00+00:00")
+
     def test_block_until(self):
         notice = self.parse(
             "Room 304 is out of service until 18:00. Move the guest."

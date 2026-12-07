@@ -56,14 +56,19 @@ SEVERE_RE = re.compile(
     re.I,
 )
 MOVE_RE = re.compile(
-    r"\bmove\b|\brelocat|\btransfer\b|\bevacuat|rehous|"
+    r"\bmove\b|\bmoved\b|\brelocat|\btransfer\b|\bevacuat|rehous|"
     r"guests? (?:must|need|have|should) to (?:leave|move|be moved)|"
+    r"need(?:s)? another room|need(?:s)? a new room|need(?:s)? to be moved|"
+    r"must be moved|have to be moved|"
     r"cannot stay|can't stay|uninhabitable",
     re.I,
 )
 BLOCK_RE = re.compile(
     r"out of service|out of use|out of order|do not (?:use|assign|sell|book)|"
-    r"block(?:ed)?|closed|unavailable|cannot be used|can't be used",
+    r"block(?:ed)?|closed|unavailable|cannot be used|can't be used|"
+    r"nobody can stay|no one can stay|nobody new can be sent|no new guests|"
+    r"can't stay|cannot stay|not be sent|must not be (?:used|assigned)|"
+    r"should not be (?:used|assigned)|no longer available",
     re.I,
 )
 REPAIR_RE = re.compile(
@@ -73,10 +78,15 @@ REPAIR_RE = re.compile(
 )
 CLEAN_RE = re.compile(r"\bclean|housekeep|deep clean|sanitis|sanitiz", re.I)
 RESTORE_RE = re.compile(
-    r"back in service|re-?open|available again|"
-    r"(?:has been|is now|is|was) (?:fixed|repaired|resolved)|"
+    r"back in service|re-?open(?:ed)?|available again|"
+    r"(?:has been|have been|is now|are now|was|were) (?:fixed|repaired|resolved|cleared)|"
     r"restored|back online|no longer (?:out of service|unavailable|closed)|"
     r"cleared for use",
+    re.I,
+)
+FUTURE_FIX_RE = re.compile(
+    r"\b(?:until|once|when|after|before|by the time)\b[^.]{0,50}"
+    r"\b(?:it\s+is\s+|it's\s+|has been\s+|is\s+)?(?:fixed|repaired|resolved|cleared)\b",
     re.I,
 )
 NO_ACTION_RE = re.compile(
@@ -266,6 +276,28 @@ def parse_notice(text: str, now: datetime, rooms: list[dict]) -> dict:
 
     affected, floors, type_ranks, hotel_wide = _expand_affected(body, rooms, categories)
 
+    # "above that floor" / "above floor 3" refers to every higher floor, not
+    # to the floor that was mentioned as the location of the problem.
+    above = re.search(
+        r"above\s+(?:that|this|the)\s+floor|above\s+floor\s*(\d)|"
+        r"higher than\s+(?:that|this|the)\s+floor",
+        body,
+        re.I,
+    )
+    if above and above.group(1):
+        ref = int(above.group(1))
+    elif above:
+        ref = max(floors) if floors else None
+    else:
+        ref = None
+    if ref:
+        floors = [f for f in range(ref + 1, 5)]
+        affected = [
+            room_key(r.get("room"))
+            for r in rooms
+            if room_floor(room_key(r.get("room")), r.get("floor")) in floors
+        ]
+        affected = [k for k in affected if k]
     deadline, deadline_text = _extract_deadline(body, now)
     block_until = _extract_block_until(body, now)
     stay_minutes = _extract_stay_minutes(body)
@@ -275,7 +307,11 @@ def parse_notice(text: str, now: datetime, rooms: list[dict]) -> dict:
     explicit_block = bool(BLOCK_RE.search(body))
     explicit_repair = bool(REPAIR_RE.search(body))
     explicit_clean = bool(CLEAN_RE.search(body))
-    restore = bool(RESTORE_RE.search(body)) and not explicit_move
+    restore = (
+        bool(RESTORE_RE.search(body))
+        and not FUTURE_FIX_RE.search(body)
+        and not explicit_move
+    )
     no_action = bool(NO_ACTION_RE.search(body))
     severe = bool(SEVERE_RE.search(body))
 
@@ -331,6 +367,9 @@ def parse_notice(text: str, now: datetime, rooms: list[dict]) -> dict:
             repair_rooms = list(affected)
             reasoning.append("send repair person")
         if "prepare" in categories and not fault_words and not explicit_repair:
+            repair_rooms = []
+        if "fire" in categories and not extract_rooms(body) and not explicit_repair:
+            # A stuck fire door in the corridor is not a fault inside the rooms.
             repair_rooms = []
         if affected and (explicit_clean or "cleaning" in categories):
             clean_rooms = list(affected)

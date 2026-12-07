@@ -108,6 +108,11 @@ def main(argv=None) -> int:
     p = sub.add_parser("notice-done", help="mark an open notice as handled manually")
     p.add_argument("notice_id")
 
+    p = sub.add_parser(
+        "notice-replan", help="re-parse a notice with the current rules and act again"
+    )
+    p.add_argument("notice_id")
+
     sub.add_parser("stop", help="ask the agent to stop cleanly")
     sub.add_parser("ping", help="check that the agent is reading control.json")
 
@@ -147,7 +152,7 @@ def main(argv=None) -> int:
                 default=str,
             )
         )
-    elif args.command in {"assign", "move", "clean", "repair", "reply", "block", "unblock", "notice", "notice-done", "stop", "ping"}:
+    elif args.command in {"assign", "move", "clean", "repair", "reply", "block", "unblock", "notice", "notice-done", "notice-replan", "stop", "ping"}:
         if args.command == "assign":
             command = {
                 "op": "assign",
@@ -182,6 +187,8 @@ def main(argv=None) -> int:
             command = {"op": "notice", "text": args.text}
         elif args.command == "notice-done":
             command = {"op": "notice_done", "notice_id": args.notice_id}
+        elif args.command == "notice-replan":
+            command = {"op": "replan_notice", "notice_id": args.notice_id}
         elif args.command == "stop":
             command = {"op": "stop"}
         else:

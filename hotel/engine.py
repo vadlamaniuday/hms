@@ -1825,6 +1825,32 @@ class HotelEngine:
                 notice["manual_completion"] = True
                 self.log.action("notice marked done manually", notice=nid)
                 self._write_notice_file(notice)
+        elif op == "replan_notice":
+            nid = str(command.get("notice_id") or "")
+            notice = self.state.get("notices", {}).get(nid)
+            if not notice:
+                self.log.warn("cannot re-plan: notice not found", notice=nid)
+            else:
+                for key in list(self.state.get("blocks", {})):
+                    remove_block(self.state, key, f"notice:{nid}")
+                received = as_dt(notice.get("received_at")) or self.clock.now
+                fresh = parse_notice(
+                    notice.get("text", ""),
+                    received,
+                    list(self.state["rooms"].values()),
+                )
+                fresh["id"] = nid
+                fresh["actions_complete"] = False
+                fresh["replanned"] = True
+                self.state["notices"][nid] = fresh
+                self.log.action(
+                    "notice re-planned with current rules",
+                    notice=nid,
+                    plan=f"block={fresh.get('block_rooms')} move={fresh.get('move_rooms')} "
+                    f"repair={fresh.get('repair_rooms')} clean={fresh.get('clean_rooms')}",
+                )
+                self.plan_notices()
+                self._write_notice_file(fresh)
         elif op == "stop":
             self._stop = True
         elif op == "ping":

@@ -408,7 +408,17 @@ SAFETY_RE = re.compile(
 REFUND_RE = re.compile(
     r"refund|money back|reimburse|compensat|discount|free night|"
     r"overcharg|charged twice|wrong charge|credit(?:ed)? back|"
-    r"bill is wrong|reduce the (?:price|rate)",
+    r"bill is wrong|reduce the (?:price|rate)|"
+    r"shouldn'?t have to pay|should not have to pay|won'?t pay|not paying|"
+    r"don'?t think .{0,25}should (?:have to )?pay|should not pay|shouldn'?t pay|"
+    r"take (?:it )?off the bill|remove .{0,20}bill|off (?:the|my) bill|"
+    r"free of charge|complementary|complimentary|comp(?:ed)?\b|waive|"
+    r"amount will be returned|money returned|returned to (?:my|the) card",
+    re.I,
+)
+REFUND_SETTLED_RE = re.compile(
+    r"refund (?:from|at) (?:my|the) last|refund (?:came|has come|went) through|"
+    r"already (?:got|received) (?:it|the refund)|not a complaint",
     re.I,
 )
 REFUND_NEGATION_RE = re.compile(
@@ -428,13 +438,18 @@ LATE_RE = re.compile(
     r"late arrival|arriving late|will be late|delayed|delay|"
     r"flight.*(?:late|cancel|delay)|train.*(?:late|cancel|delay)|"
     r"traffic|can't make (?:it|check.?in)|miss(?:ed)? (?:my )?check.?in|"
-    r"arriv(?:e|ing) (?:after|around) (?:10|11|22|23|midnight)",
+    r"arriv(?:e|ing) (?:after|around) (?:10|11|22|23|midnight)|"
+    r"later than (?:we|i) (?:said|planned)|running late|be (?:a bit |slightly )?late|"
+    r"may be late|might be late|might arrive late|motorway|highway|freeway|"
+    r"don'?t give (?:our|my) room away|keep (?:our|my) room",
     re.I,
 )
 EARLY_RE = re.compile(
     r"early check.?in|check.?in early|arriving early|arrive early|"
     r"before check.?in|earlier than check.?in|can i check.?in now|"
-    r"arriv(?:e|ing) (?:before|around) (?:12|13|14)",
+    r"arriv(?:e|ing) (?:before|around) (?:12|13|14)|"
+    r"sooner than planned|earlier than planned|already in town|"
+    r"check.?in sooner|get into the room sooner|arrive sooner",
     re.I,
 )
 LOST_RE = re.compile(
@@ -462,7 +477,11 @@ PROBLEM_STRONG_RE = re.compile(
     r"blocked|clogged|won't flush|wont flush|not flushing|"
     r"no power|power cut|power outage|"
     r"too cold|too hot|freezing|boiling|room is cold|room is hot|"
-    r"stuck|jammed|flicker|\bdead\b|uncomfortable|lumpy|hard bed|"
+    r"like an oven|blows? warm air|blowing warm air|no cool air|"
+    r"won'?t cool|won'?t heat|not responding|whatever i press|"
+    r"unit on the wall|thermostat|"
+    r"(?:door|window|drawer|key|lock|tap|shower|toilet|blind|curtain) (?:is )?stuck|"
+    r"stuck (?:open|closed|shut)|jammed|flicker|\bdead\b|uncomfortable|lumpy|hard bed|"
     r"no towels|no toilet paper|no pillows|none left|locked out|key card|"
     r"key doesn't work|key does not work",
     re.I,
@@ -519,7 +538,11 @@ def classify_message(text: str) -> tuple[list[str], bool]:
 
     if SAFETY_RE.search(body):
         topics.add("safety")
-    if REFUND_RE.search(body) and not REFUND_NEGATION_RE.search(body):
+    if (
+        REFUND_RE.search(body)
+        and not REFUND_NEGATION_RE.search(body)
+        and not REFUND_SETTLED_RE.search(body)
+    ):
         topics.add("refund")
 
     problem = bool(PROBLEM_STRONG_RE.search(body))
