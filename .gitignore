@@ -1,0 +1,15 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# run artefacts — never commit live state or keys
+state.json
+state.json.bak
+state.json.corrupt.json
+hotel.log
+hotel-events.jsonl
+alerts.log
+NOTICE.md
+control.json
