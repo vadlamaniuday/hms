@@ -392,6 +392,22 @@ class HotelEngine:
             occupied_by = item.get("occupied_by", old.get("occupied_by"))
             was_clean = old.get("clean", True)
 
+            # /rooms can be a moment older than the event stream.  Right after
+            # cleaning.finished, a stale snapshot still says "dirty"; trusting
+            # it makes us clean the same room forever.  Keep the room clean for
+            # a short grace window unless a guest is actually in it.
+            if (
+                not clean
+                and was_clean
+                and not _occupied(occupied_by)
+                and not cleaner
+                and old.get("cleaned_at")
+            ):
+                cleaned_at = as_dt(old.get("cleaned_at"))
+                age = minutes_between(cleaned_at, now)
+                if age is not None and age < 5:
+                    clean = True
+
             room = dict(old)
             room.update(
                 {
@@ -410,6 +426,8 @@ class HotelEngine:
             elif not _occupied(occupied_by):
                 if not room.get("dirty_since") or was_clean:
                     room["dirty_since"] = iso(now)
+                    # A genuinely new dirty period: reset the retry counter.
+                    room["clean_attempts"] = 0
             if cleaner and not clean:
                 self.state["cleaning"].setdefault(
                     key, {"started": iso(now), "source": "observed"}
@@ -704,6 +722,8 @@ class HotelEngine:
             r["clean"] = False
             r["cleaner_inside"] = False
             r["dirty_since"] = iso(occurred)
+            r["cleaned_at"] = None
+            r["clean_attempts"] = 0
             self.state["cleaning"].pop(room, None)
         self.state["stats"]["checkouts"] += 1
         self.log.event("guest checked out", booking_id=bid, room=room or None)
@@ -792,6 +812,8 @@ class HotelEngine:
         r["clean"] = True
         r["cleaner_inside"] = False
         r["dirty_since"] = None
+        r["cleaned_at"] = iso(self.clock.now)
+        r["clean_attempts"] = 0
         self.state["cleaning"].pop(room, None)
         self.state["stats"]["cleanings_finished"] += 1
 
@@ -1417,6 +1439,16 @@ class HotelEngine:
 
         scored.sort(key=lambda item: (-item[0], item[1]))
         for _, _, key in scored[:free_slots]:
+            room = self.state["rooms"].get(key, {})
+            attempts = _as_int(room.get("clean_attempts"))
+            if attempts >= 4:
+                self._alert_once(
+                    f"clean-stuck-{key}",
+                    f"room {key} stayed dirty after {attempts} cleanings; not "
+                    "wasting more cleaners on it (needs a human check)",
+                    cooldown=1800,
+                )
+                continue
             try:
                 self.api.clean(key)
             except ApiError as exc:
@@ -1436,6 +1468,7 @@ class HotelEngine:
                 "source": "agent",
             }
             self.state["rooms"][key]["cleaner_inside"] = True
+            self.state["rooms"][key]["clean_attempts"] = attempts + 1
             self.state["stats"]["cleanings_started"] += 1
             self.log.action("cleaner dispatched", room=key)
 
@@ -1639,6 +1672,9 @@ class HotelEngine:
         # Cleaning deadlines.
         for key, room in self.state["rooms"].items():
             if room.get("clean") or _occupied(room.get("occupied_by")):
+                continue
+            if is_blocked(self.state, key):
+                # Out-of-service rooms are deliberately not cleaned.
                 continue
             dirty_since = as_dt(room.get("dirty_since"))
             if dirty_since is None:

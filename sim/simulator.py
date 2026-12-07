@@ -51,6 +51,7 @@ class FakeHotel:
         self.left_waiting = set()
         self.started = False
         self._msg_seq = 0
+        self.stale_snapshots = []
 
     # -------------------------------------------------------------- scenario
     def add_booking(
@@ -157,6 +158,13 @@ class FakeHotel:
                 item["done"] = True
                 room = self.room_state.get(item["room"])
                 if room:
+                    # A snapshot produced a moment before the finish event:
+                    # still dirty, cleaner already gone.  Served once.
+                    stale = dict(room)
+                    stale["clean"] = False
+                    stale["cleaner_inside"] = False
+                    stale["occupied_by"] = None
+                    self.stale_snapshots.append(stale)
                     room["clean"] = True
                     room["cleaner_inside"] = False
                     room["dirty_since"] = None
@@ -238,10 +246,15 @@ class FakeHotel:
     def rooms(self):
         self.request_count += 1
         self.last_hotel_time = iso(self.now)
+        stale = {str(r["room"]): r for r in self.stale_snapshots}
+        self.stale_snapshots = []
         out = []
         for key, r in self.room_state.items():
             item = dict(r)
             item["room"] = int(key)
+            if key in stale:
+                item = stale[key]
+                item["room"] = int(key)
             out.append(item)
         return out
 

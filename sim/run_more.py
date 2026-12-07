@@ -213,6 +213,21 @@ def check_inspector_notice(sim, engine, tmp):
     check(notice.get("actions_complete"), "inspector notice handled")
 
 
+def stale_snapshot(sim):
+    sim.add_booking("T1", "OneNight", "single", START, START + timedelta(hours=3))
+
+
+def check_stale_snapshot(sim, engine, tmp):
+    stats = engine.state["stats"]
+    check(
+        stats["cleanings_started"] == 1,
+        f"stale snapshot did not trigger repeat cleaning (started {stats['cleanings_started']})",
+    )
+    room = engine.state["rooms"]["101"] if "101" in engine.state["rooms"] else None
+    cleaned = [k for k, r in engine.state["rooms"].items() if r.get("clean_attempts") == 0]
+    check(bool(cleaned), "a cleaned room was left alone")
+
+
 def main() -> int:
     run_case("waitlist rescued by cancellation", waitlist_success, check_waitlist_success)
     run_case("waitlist gives up after 30 minutes", waitlist_failure, check_waitlist_failure)
@@ -221,6 +236,7 @@ def main() -> int:
     run_case("repair-only notice", repair_notice, check_repair_notice)
     run_case("deep-clean notice", cleaning_notice, check_cleaning_notice)
     run_case("inspector notice", inspector_notice, check_inspector_notice)
+    run_case("stale room snapshot after cleaning", stale_snapshot, check_stale_snapshot)
     print("\nALL EXTRA CHECKS PASSED")
     return 0
 
